@@ -24,6 +24,11 @@ public:
         std::vector<std::string>& output,
         std::string& error
     ) const;
+    bool containsFile(
+        std::string_view path,
+        std::uint32_t programMask,
+        std::uint64_t minimumSizeBytes = 1
+    ) const;
     bool streamFile(
         std::string_view path,
         std::uint32_t programMask,

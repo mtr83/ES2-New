@@ -44,6 +44,16 @@ transform records, and each BSP part's 14-byte node records plus its parallel
 16-bit words. These values are exposed as raw records only; field meanings,
 cross-references, and coordinate conventions are not inferred.
 
+## Numeric field map and conversion status
+
+| Field | Encoded layout | Established meaning | Conversion status |
+|---|---|---|---|
+| TSGroup point components | After the 12-byte part prefix, four 16-bit counts, and `indexCount × 2` index bytes; each point is three signed little-endian 16-bit words (6-byte stride). | Three ordered components are retained. Axis order, fractional bits, scale, and world units are unknown. | Keep in `rawPointCoordinates`; do not convert to a vector or float scale yet. |
+| ANAnimList pose rotations | First three unsigned 16-bit words in each 12-byte pose record, at relative offsets 0, 2, and 4. | Rotation channels are grouped as three words. BAM, wrap convention, axis/order, and fractional representation are unknown. | Keep in `rawRotationWords`; no radians conversion is supported by current evidence. |
+| ANAnimList pose translations | Last three signed 16-bit words in each 12-byte pose record, at relative offsets 6, 8, and 10. | Three signed channels are grouped with each pose. Axis order, fixed-point scale, and units are unknown. | Keep in `rawTranslationWords`; do not apply the prototype's meter scale. |
+| TSShape transform records | `transformCount` records of 32 opaque bytes after the sequence-length words. | Record size and placement are validated; the surveyed corpus has zero transform records. | Retain bytes; no internal fields or numeric conversions are established. |
+| Sequence/frame/transition ticks | Unsigned 16-bit words in sequence, frame, and transition records. | The values and references are structurally checked, but tick frequency and playback meaning are unknown. | Preserve as integer ticks; do not convert to seconds. |
+
 The parser imposes limits of 65,536 nested objects and 128 levels of nesting.
 Geometry dimensions are stored as 16-bit counts and are bounded by their
 containing object lengths.

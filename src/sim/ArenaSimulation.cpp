@@ -1,31 +1,48 @@
 #include "sim/ArenaSimulation.hpp"
 
+#include "core/ModernClockLoop.hpp"
+
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 
 namespace es2 {
 namespace {
 
-constexpr float ArenaMinimum = 2.0F;
-constexpr float ArenaMaximum = 98.0F;
-constexpr float PlayerTurnRate = 2.4F;
-constexpr float PlayerSpeed = 18.0F;
-constexpr float EnemySpeed = 7.0F;
-constexpr float ProjectileSpeed = 48.0F;
-constexpr float HitRadiusSquared = 16.0F;
-constexpr std::uint16_t FireCooldown = 9;
-constexpr std::uint16_t EnemyDamageCooldown = 30;
+constexpr float ArenaMinimumMeters = 2.0F;
+constexpr float ArenaMaximumMeters = 98.0F;
+constexpr float PlayerTurnRateRadiansPerSecond = 2.4F;
+constexpr float PlayerSpeedMetersPerSecond = 18.0F;
+constexpr float EnemySpeedMetersPerSecond = 7.0F;
+constexpr float ProjectileSpeedMetersPerSecond = 48.0F;
+constexpr float HitRadiusSquaredMeters = 16.0F;
+constexpr double FireCooldownSeconds = 0.3;
+constexpr double EnemyDamageCooldownSeconds = 1.0;
 
-float squaredDistance(float firstX, float firstY, float secondX, float secondY) {
-    const auto deltaX = firstX - secondX;
-    const auto deltaY = firstY - secondY;
+float squaredDistanceMeters(
+    float firstXMeters,
+    float firstYMeters,
+    float secondXMeters,
+    float secondYMeters
+) {
+    const auto deltaX = firstXMeters - secondXMeters;
+    const auto deltaY = firstYMeters - secondYMeters;
     return deltaX * deltaX + deltaY * deltaY;
 }
 
 void clampToArena(ArenaActor& actor) {
-    actor.x = std::clamp(actor.x, ArenaMinimum, ArenaMaximum);
-    actor.y = std::clamp(actor.y, ArenaMinimum, ArenaMaximum);
+    actor.xMeters = std::clamp(actor.xMeters, ArenaMinimumMeters, ArenaMaximumMeters);
+    actor.yMeters = std::clamp(actor.yMeters, ArenaMinimumMeters, ArenaMaximumMeters);
+}
+
+double decrementCooldown(double cooldownSeconds, double dtSeconds) {
+    const auto tolerance = std::numeric_limits<double>::epsilon() *
+                           std::max(cooldownSeconds, dtSeconds) * 8.0;
+    return cooldownSeconds <= dtSeconds + tolerance
+               ? 0.0
+               : cooldownSeconds - dtSeconds;
 }
 
 } // namespace
@@ -38,81 +55,89 @@ void ArenaSimulation::reset() noexcept {
     player_ = {25.0F, 50.0F, 0.0F, 5};
     enemy_ = {75.0F, 50.0F, std::numbers::pi_v<float>, 3};
     projectiles_.clear();
-    fireCooldownTicks_ = 0;
-    enemyDamageCooldownTicks_ = 0;
+    fireCooldownSeconds_ = 0.0;
+    enemyDamageCooldownSeconds_ = 0.0;
+    nextProjectileId_ = 1;
     outcome_ = ArenaOutcome::InProgress;
+    previous_ = snapshot();
 }
 
-void ArenaSimulation::tick(const ArenaInput& input) {
+void ArenaSimulation::tick(const ArenaInput& input, double dtSeconds) {
+    if (!std::isfinite(dtSeconds) || dtSeconds <= 0.0) {
+        throw std::invalid_argument("Arena update delta must be finite and positive.");
+    }
+    previous_ = snapshot();
     if (outcome_ != ArenaOutcome::InProgress) {
         return;
     }
 
-    if (fireCooldownTicks_ > 0) {
-        --fireCooldownTicks_;
-    }
-    if (enemyDamageCooldownTicks_ > 0) {
-        --enemyDamageCooldownTicks_;
-    }
+    fireCooldownSeconds_ = decrementCooldown(fireCooldownSeconds_, dtSeconds);
+    enemyDamageCooldownSeconds_ =
+        decrementCooldown(enemyDamageCooldownSeconds_, dtSeconds);
 
+    const auto dt = static_cast<float>(dtSeconds);
     const auto turn = static_cast<float>(input.turnRight) -
                      static_cast<float>(input.turnLeft);
     player_.headingRadians = std::remainder(
-        player_.headingRadians + turn * PlayerTurnRate * TickSeconds,
+        player_.headingRadians + turn * PlayerTurnRateRadiansPerSecond * dt,
         2.0F * std::numbers::pi_v<float>);
 
     const auto throttle = static_cast<float>(input.moveForward) -
                           static_cast<float>(input.moveBackward);
-    const auto travel = throttle * PlayerSpeed * TickSeconds;
-    player_.x += std::cos(player_.headingRadians) * travel;
-    player_.y += std::sin(player_.headingRadians) * travel;
+    const auto travelMeters = throttle * PlayerSpeedMetersPerSecond * dt;
+    player_.xMeters += std::cos(player_.headingRadians) * travelMeters;
+    player_.yMeters += std::sin(player_.headingRadians) * travelMeters;
     clampToArena(player_);
 
-    if (input.fire && fireCooldownTicks_ == 0) {
+    if (input.fire && fireCooldownSeconds_ == 0.0) {
         projectiles_.push_back({
-            player_.x + std::cos(player_.headingRadians) * 2.0F,
-            player_.y + std::sin(player_.headingRadians) * 2.0F,
-            std::cos(player_.headingRadians) * ProjectileSpeed,
-            std::sin(player_.headingRadians) * ProjectileSpeed
+            player_.xMeters + std::cos(player_.headingRadians) * 2.0F,
+            player_.yMeters + std::sin(player_.headingRadians) * 2.0F,
+            std::cos(player_.headingRadians) * ProjectileSpeedMetersPerSecond,
+            std::sin(player_.headingRadians) * ProjectileSpeedMetersPerSecond,
+            nextProjectileId_++
         });
-        fireCooldownTicks_ = FireCooldown;
+        fireCooldownSeconds_ = FireCooldownSeconds;
     }
 
-    const auto enemyDeltaX = player_.x - enemy_.x;
-    const auto enemyDeltaY = player_.y - enemy_.y;
-    const auto enemyDistance = std::hypot(enemyDeltaX, enemyDeltaY);
-    if (enemyDistance > 3.0F) {
+    const auto enemyDeltaX = player_.xMeters - enemy_.xMeters;
+    const auto enemyDeltaY = player_.yMeters - enemy_.yMeters;
+    const auto enemyDistanceMeters = std::hypot(enemyDeltaX, enemyDeltaY);
+    if (enemyDistanceMeters > 3.0F) {
         enemy_.headingRadians = std::atan2(enemyDeltaY, enemyDeltaX);
-        const auto travel = EnemySpeed * TickSeconds;
-        enemy_.x += enemyDeltaX / enemyDistance * travel;
-        enemy_.y += enemyDeltaY / enemyDistance * travel;
+        const auto travelMeters = EnemySpeedMetersPerSecond * dt;
+        enemy_.xMeters += enemyDeltaX / enemyDistanceMeters * travelMeters;
+        enemy_.yMeters += enemyDeltaY / enemyDistanceMeters * travelMeters;
         clampToArena(enemy_);
-    } else if (enemyDamageCooldownTicks_ == 0) {
+    } else if (enemyDamageCooldownSeconds_ == 0.0) {
         if (player_.health > 0) {
             --player_.health;
         }
-        enemyDamageCooldownTicks_ = EnemyDamageCooldown;
+        enemyDamageCooldownSeconds_ = EnemyDamageCooldownSeconds;
         if (player_.health == 0) {
             outcome_ = ArenaOutcome::Defeat;
         }
     }
 
     for (auto& projectile : projectiles_) {
-        projectile.x += projectile.velocityX * TickSeconds;
-        projectile.y += projectile.velocityY * TickSeconds;
+        projectile.xMeters += projectile.velocityXMetersPerSecond * dt;
+        projectile.yMeters += projectile.velocityYMetersPerSecond * dt;
     }
     std::erase_if(projectiles_, [this](const ArenaProjectile& projectile) {
         if (enemy_.health > 0 &&
-            squaredDistance(projectile.x, projectile.y, enemy_.x, enemy_.y) <=
-                HitRadiusSquared) {
+            squaredDistanceMeters(
+                projectile.xMeters, projectile.yMeters, enemy_.xMeters, enemy_.yMeters) <=
+                HitRadiusSquaredMeters) {
             --enemy_.health;
             if (enemy_.health == 0) {
                 outcome_ = ArenaOutcome::Victory;
             }
             return true;
         }
-        return projectile.x < ArenaMinimum || projectile.x > ArenaMaximum ||
-               projectile.y < ArenaMinimum || projectile.y > ArenaMaximum;
+        return projectile.xMeters < ArenaMinimumMeters ||
+               projectile.xMeters > ArenaMaximumMeters ||
+               projectile.yMeters < ArenaMinimumMeters ||
+               projectile.yMeters > ArenaMaximumMeters;
     });
 }
 
@@ -130,6 +155,42 @@ const std::vector<ArenaProjectile>& ArenaSimulation::projectiles() const noexcep
 
 ArenaOutcome ArenaSimulation::outcome() const noexcept {
     return outcome_;
+}
+
+ArenaSnapshot ArenaSimulation::snapshot() const {
+    return {player_, enemy_, projectiles_, outcome_};
+}
+
+ArenaSnapshot ArenaSimulation::interpolatedState(double alpha) const {
+    if (!std::isfinite(alpha) || alpha < 0.0 || alpha > 1.0) {
+        throw std::invalid_argument("Interpolation alpha must be between zero and one.");
+    }
+
+    auto result = snapshot();
+    const auto interpolation = static_cast<float>(alpha);
+    result.player.xMeters = std::lerp(previous_.player.xMeters, player_.xMeters, interpolation);
+    result.player.yMeters = std::lerp(previous_.player.yMeters, player_.yMeters, interpolation);
+    result.player.headingRadians = ModernClockLoop::interpolateAngleRadians(
+        previous_.player.headingRadians, player_.headingRadians, interpolation);
+    result.enemy.xMeters = std::lerp(previous_.enemy.xMeters, enemy_.xMeters, interpolation);
+    result.enemy.yMeters = std::lerp(previous_.enemy.yMeters, enemy_.yMeters, interpolation);
+    result.enemy.headingRadians = ModernClockLoop::interpolateAngleRadians(
+        previous_.enemy.headingRadians, enemy_.headingRadians, interpolation);
+
+    for (auto& projectile : result.projectiles) {
+        const auto previous = std::find_if(
+            previous_.projectiles.begin(), previous_.projectiles.end(),
+            [&projectile](const ArenaProjectile& candidate) {
+                return candidate.id == projectile.id;
+            });
+        if (previous != previous_.projectiles.end()) {
+            projectile.xMeters =
+                std::lerp(previous->xMeters, projectile.xMeters, interpolation);
+            projectile.yMeters =
+                std::lerp(previous->yMeters, projectile.yMeters, interpolation);
+        }
+    }
+    return result;
 }
 
 } // namespace es2

@@ -3,7 +3,16 @@
 The observed member begins with a little-endian `uint16` record count. Each
 record is 28 bytes: seven pairs of little-endian signed 16-bit values. The
 parser requires the member length to equal `2 + count × 28` and exposes the
-pairs without applying axis, scale, or other domain assumptions.
+pairs as `MformsRawWordPair` values without applying axis, scale, or other
+domain assumptions.
+
+## Numeric field map and conversion status
+
+The record array begins at byte offset 2. Record `r` begins at
+`2 + 28 × r`; pair `p` begins at `2 + 28 × r + 4 × p`. Each pair contains
+signed little-endian words at relative offsets 0 and 2. This layout and
+signedness are established; pair axes, fixed-point fraction, and units are
+not.
 
 Static inspection of `DBSIM.EXE` shows the loader reading the count and
 `count × 28` bytes. A record accessor indexes a record by 28-byte stride and
@@ -13,9 +22,11 @@ word overlaps the next four-byte-strided entry. A shared helper transforms
 the first two components with four signed 16-bit values from an object
 transform basis, rounds and shifts the accumulated products right by 14, and
 adds them to destination x/y. It adds the third component unchanged to
-destination z. This establishes a 3D position-delta use in that call path,
-but not the table's complete schema, why entries overlap, coordinate units,
-or higher-level gameplay meaning. The helper also has callers using different
+destination z. The 14-bit shift is evidence about that basis-application
+calculation only; it does not establish MFORMS word encoding or a world-unit
+scale. This establishes a 3D position-delta use in that call path, but not the
+table's complete schema, why entries overlap, coordinate units, or
+higher-level gameplay meaning. The helper also has callers using different
 address lookups, so its behavior is not unique to MFORMS.
 
 In one setup path, a helper visits 20 signed words in an input structure.

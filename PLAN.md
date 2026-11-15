@@ -4,9 +4,11 @@
 
 The clean-room application foundation is in place: CMake/C++20, an SDL3
 startup/window loop, user preference persistence, and runtime selection of an
-original installation path. The read-only `.VOL` VFS milestone is also
-implemented and validated against all 11 supplied archives. The current
-executable is an asset-loading prototype, not a playable game. See
+original installation path. Startup now validates the runtime's required
+shell and simulation resources through the read-only `.VOL` VFS before SDL
+initialization. The VFS milestone is validated against all 11 supplied
+archives. The current executable is an asset-loading prototype, not a playable
+game. See
 [FINDINGS.md](./FINDINGS.md) for verified details and remaining unknowns.
 
 ## Target outcome and completion criteria
@@ -52,6 +54,21 @@ compression type `2` is supported; other types fail explicitly. Generated
 tests cover bounds, archive corruption, reading/streaming, duplicate names,
 and precedence. All local archives were mounted and a sample entry was read
 successfully.
+
+## Completed milestone: baseline runtime asset gate
+
+Startup accepts `--data-path` and the existing `--assets` alias, then searches
+the saved preference, `./orig_data`, and executable-relative candidates when
+no explicit path is supplied. Before SDL initialization, it mounts the
+candidate VOL archives and verifies the four shell/simulation bitmap and
+palette members that the current prototype loads. Generated tests cover
+missing paths/directories, case-insensitive nested VOL members, program masks,
+minimum sizes, and missing manifest entries. `.gitignore` excludes retail
+asset extensions and known asset directories; `.githooks/pre-commit` rejects
+staged retail paths/extensions and is active in this worktree. This is only
+the manifest for the current prototype, not proof that the full game asset
+set is present or that the game is complete. Fresh clones must configure
+`core.hooksPath` to `.githooks`.
 
 ## Completed milestone: DPL palette parser
 
@@ -155,11 +172,12 @@ See [docs/formats/dts.md](./docs/formats/dts.md).
    supplied `SAV/` directory has only a save-slot index and no `.SAV` payloads,
    so compatibility work needs representative saves and known-good behavior.
 3. Build a frame-rate-independent simulation using elapsed-time updates and
-   test determinism separately from rendering. A portable monotonic frame
-   clock and fixed 30 Hz accumulator with interpolation fraction and a bounded
-   catch-up policy are implemented. A small fixed-tick arena prototype has
-   placeholder movement, firing, projectile hits, contact damage, and outcome
-   states. It is not representative of the original game; HERC, weapon,
+   test determinism separately from rendering. `ModernClockLoop` consumes SDL
+   performance-counter samples, schedules fixed 30 Hz updates, caps catch-up,
+   reports dropped time, and provides an interpolation fraction. The arena
+   prototype accepts `dtSeconds`, labels its invented values in SI units,
+   tracks cooldowns in seconds, and interpolates previous/current render
+   snapshots. It is not representative of the original game; HERC, weapon,
    terrain, and AI update logic still need investigation and implementation.
 4. Select and implement the rendering backend after a focused SDL_GPU/Vulkan
    compatibility evaluation; then add 2D and 3D rendering. SDL_Renderer is

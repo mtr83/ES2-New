@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+while IFS= read -r -d '' path; do
+    normalized_path=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+    case "$normalized_path" in
+        es2/*|*/es2/*|orig_data/*|*/orig_data/*|data/*|*/data/*|vol/*|*/vol/*|avi/*|*/avi/*|indeo/*|*/indeo/*)
+            printf 'Rejected retail asset path: %s\n' "$path" >&2
+            exit 1
+            ;;
+    esac
+
+    extension=${normalized_path##*.}
+    case "$extension" in
+        dat|vol|pob|dts|dba|dbm|pal|avi|exe|dll)
+            printf 'Rejected retail asset extension: %s\n' "$path" >&2
+            exit 1
+            ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)

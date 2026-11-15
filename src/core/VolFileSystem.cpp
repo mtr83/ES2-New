@@ -109,6 +109,26 @@ std::size_t VolFileSystem::archiveCount() const noexcept {
     return archives_.size();
 }
 
+bool VolFileSystem::containsFile(
+    std::string_view path,
+    std::uint32_t programMask,
+    std::uint64_t minimumSizeBytes
+) const {
+    if (programMask == 0) {
+        return false;
+    }
+    for (const auto& archive : archives_) {
+        if ((archive.programMask() & programMask) == 0) {
+            continue;
+        }
+        const auto* entry = archive.find(path);
+        if (entry != nullptr && entry->contentSize >= minimumSizeBytes) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool VolFileSystem::listFiles(
     std::string_view directoryPrefix,
     std::uint32_t programMask,

@@ -23,7 +23,7 @@ MformsTableResult MformsTable::parse(std::span<const std::byte> bytes) {
     MformsTable table;
     table.records_.reserve(recordCount);
     for (std::uint16_t recordIndex = 0; recordIndex < recordCount; ++recordIndex) {
-        std::array<MformsCoordinatePair, PairsPerRecord> record{};
+        std::array<MformsRawWordPair, PairsPerRecord> record{};
         for (auto& pair : record) {
             std::uint16_t first = 0;
             std::uint16_t second = 0;
@@ -39,7 +39,7 @@ MformsTableResult MformsTable::parse(std::span<const std::byte> bytes) {
     return {std::move(table), {}};
 }
 
-const std::vector<std::array<MformsCoordinatePair, MformsTable::PairsPerRecord>>&
+const std::vector<std::array<MformsRawWordPair, MformsTable::PairsPerRecord>>&
 MformsTable::records() const noexcept {
     return records_;
 }

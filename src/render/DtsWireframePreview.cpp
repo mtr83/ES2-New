@@ -61,10 +61,11 @@ DtsPreviewResult makeDtsWireframePreview(
                 const auto pointIndex =
                     group.vertexIndices[static_cast<std::size_t>(polygon.firstVertexIndex) +
                                         corner];
-                if (pointIndex >= group.points.size()) {
+                if (pointIndex >= group.rawPointCoordinates.size()) {
                     return {std::nullopt, "DTS preview polygon references a missing point."};
                 }
-                corners[corner] = projectPoint(group.points[pointIndex], cosine, sine);
+                corners[corner] =
+                    projectPoint(group.rawPointCoordinates[pointIndex], cosine, sine);
             }
 
             for (std::size_t corner = 0; corner < polygon.cornerCount; ++corner) {

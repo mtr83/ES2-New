@@ -10,9 +10,9 @@
 
 namespace es2 {
 
-struct MformsCoordinatePair {
-    std::int16_t first = 0;
-    std::int16_t second = 0;
+struct MformsRawWordPair {
+    std::int16_t firstRawWord = 0;
+    std::int16_t secondRawWord = 0;
 };
 
 struct MformsTableResult;
@@ -23,11 +23,11 @@ public:
 
     static MformsTableResult parse(std::span<const std::byte> bytes);
 
-    const std::vector<std::array<MformsCoordinatePair, PairsPerRecord>>&
+    const std::vector<std::array<MformsRawWordPair, PairsPerRecord>>&
     records() const noexcept;
 
 private:
-    std::vector<std::array<MformsCoordinatePair, PairsPerRecord>> records_;
+    std::vector<std::array<MformsRawWordPair, PairsPerRecord>> records_;
 };
 
 struct MformsTableResult {

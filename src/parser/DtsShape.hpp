@@ -22,7 +22,7 @@ struct DtsPolygon {
 };
 
 struct DtsGroupGeometry {
-    std::vector<std::array<std::int16_t, 3>> points;
+    std::vector<std::array<std::int16_t, 3>> rawPointCoordinates;
     std::vector<std::uint16_t> vertexIndices;
     std::vector<std::array<std::byte, 4>> surfaces;
     std::vector<DtsPolygon> polygons;

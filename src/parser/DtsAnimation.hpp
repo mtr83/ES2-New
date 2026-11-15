@@ -34,8 +34,8 @@ struct DtsAnimationTransition {
 };
 
 struct DtsAnimationPose {
-    std::array<std::uint16_t, 3> rotations{};
-    std::array<std::int16_t, 3> translations{};
+    std::array<std::uint16_t, 3> rawRotationWords{};
+    std::array<std::int16_t, 3> rawTranslationWords{};
 };
 
 struct DtsAnimationRelation {

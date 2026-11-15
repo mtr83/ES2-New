@@ -2,8 +2,10 @@
 #include "core/BinaryReader.hpp"
 #include "core/Config.hpp"
 #include "core/GameStateManager.hpp"
+#include "core/ModernClockLoop.hpp"
 #include "core/VolArchive.hpp"
 #include "core/VolFileSystem.hpp"
+#include "core/VfsLegalGate.hpp"
 #include "parser/DbmBitmap.hpp"
 #include "parser/DplPalette.hpp"
 #include "parser/DtsShape.hpp"
@@ -12,7 +14,6 @@
 #include "render/DtsWireframePreview.hpp"
 #include "render/PalettedBitmap.hpp"
 #include "sim/ArenaSimulation.hpp"
-#include "sim/SimulationClock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -366,6 +367,13 @@ void testResolveInstallationRoot(const std::filesystem::path& temporaryRoot) {
     require(result.paths->volumeDirectory.filename() == "VOL", "VOL directory was not found.");
 }
 
+void testResolveAssetRootRequiresAPath() {
+    const auto result = es2::resolveAssetRoot({});
+    require(!result && result.error.find("No original game installation path") !=
+                           std::string::npos,
+            "An empty asset path should be rejected with a clear diagnostic.");
+}
+
 void testResolveDataDirectory(const std::filesystem::path& temporaryRoot) {
     const auto installRoot = temporaryRoot / "game-data-selection";
     const auto dataDirectory = installRoot / "DATA";
@@ -388,6 +396,17 @@ void testRejectInstallationWithoutArchives(const std::filesystem::path& temporar
     require(!result, "Installation without .VOL archives should be rejected.");
     require(result.error.find(".VOL") != std::string::npos,
             "Missing archives should produce a useful diagnostic.");
+}
+
+void testRejectInstallationWithoutDataDirectory(const std::filesystem::path& temporaryRoot) {
+    const auto installRoot = temporaryRoot / "no-data-directory";
+    std::filesystem::create_directories(installRoot / "VOL");
+    std::ofstream(installRoot / "VOL" / "SHELL0.VOL") << "test fixture";
+
+    const auto result = es2::resolveAssetRoot(installRoot);
+    require(!result, "Installation without a DATA directory should be rejected.");
+    require(result.error.find("DATA") != std::string::npos,
+            "Missing DATA directory should produce a useful diagnostic.");
 }
 
 void testResolveCaseInsensitiveDirectories(const std::filesystem::path& temporaryRoot) {
@@ -603,6 +622,72 @@ void testVolumeFileSystemHonorsProgramMask(const std::filesystem::path& temporar
             "A zero program mask should be rejected for directory listing.");
 }
 
+void testVolumeFileSystemContainsFile(const std::filesystem::path& temporaryRoot) {
+    const auto volumes = temporaryRoot / "contains-file-volumes";
+    writeBytes(volumes / "SIM.VOL",
+               makeArchive({{"DBM\\", "BAY1.DBM", {std::byte{'B'}, std::byte{'1'}}}},
+                           5,
+                           es2::SimulationVolumeMask));
+
+    es2::VolFileSystem fileSystem;
+    std::string error;
+    require(fileSystem.mountDirectory(volumes, error), error);
+    require(fileSystem.containsFile("dbm/bay1.dbm", es2::SimulationVolumeMask, 2),
+            "VFS existence check should be case-insensitive and honor minimum size.");
+    require(!fileSystem.containsFile("DBM/BAY1.DBM", es2::SimulationVolumeMask, 3),
+            "VFS existence check should reject entries smaller than the minimum.");
+    require(!fileSystem.containsFile("DBM/BAY1.DBM", es2::ShellVolumeMask),
+            "VFS existence check should honor the archive program mask.");
+    require(!fileSystem.containsFile("DBM/BAY1.DBM", 0),
+            "VFS existence check should reject a zero program mask.");
+}
+
+void testVfsLegalGate(const std::filesystem::path& temporaryRoot) {
+    const auto installRoot = temporaryRoot / "legal-gate-install";
+    const auto volumes = installRoot / "VOL";
+    std::filesystem::create_directories(installRoot / "DATA");
+    writeBytes(volumes / "SHELL.VOL",
+               makeArchive({
+                   {"DBM\\", "BAY1.DBM", {std::byte{'B'}}},
+                   {"DPL\\", "BAY.DPL", {std::byte{'P'}}}
+               }, 5, es2::ShellVolumeMask));
+    writeBytes(volumes / "SIM.VOL",
+               makeArchive({
+                   {"DBA\\", "MOON.DBA", {std::byte{'M'}}},
+                   {"DPL\\", "WORLD0.DPL", {std::byte{'W'}}}
+               }, 5, es2::SimulationVolumeMask));
+
+    const auto assetPaths = es2::resolveAssetRoot(installRoot);
+    require(static_cast<bool>(assetPaths), assetPaths.error);
+    es2::VolFileSystem fileSystem;
+    std::string error;
+    require(fileSystem.mountDirectory(assetPaths.paths->volumeDirectory, error), error);
+
+    const std::array manifest{
+        es2::RequiredRetailFile{"dbm/bay1.dbm", es2::ShellVolumeMask},
+        es2::RequiredRetailFile{"DPL/bay.dpl", es2::ShellVolumeMask},
+        es2::RequiredRetailFile{"dba/MOON.dba", es2::SimulationVolumeMask},
+        es2::RequiredRetailFile{"DPL/world0.dpl", es2::SimulationVolumeMask}
+    };
+    const auto result = es2::VfsLegalGate::verify(fileSystem, manifest);
+    require(static_cast<bool>(result),
+            "Legal gate should accept all required files in nested VOL paths.");
+
+    const std::array incompleteManifest{
+        es2::RequiredRetailFile{"DTS/OUTLAW.DTS", es2::SimulationVolumeMask}
+    };
+    const auto missing = es2::VfsLegalGate::verify(fileSystem, incompleteManifest);
+    require(!missing && missing.missingFiles == std::vector<std::string>{"DTS/OUTLAW.DTS"},
+            "Legal gate should report missing required VOL members.");
+
+    const std::array invalidManifest{
+        es2::RequiredRetailFile{"DTS/OUTLAW.DTS", 0}
+    };
+    const auto invalid = es2::VfsLegalGate::verify(fileSystem, invalidManifest);
+    require(!invalid && !invalid.error.empty(),
+            "Legal gate should report an invalid manifest instead of accepting it.");
+}
+
 void testDplPaletteParse(const std::filesystem::path& temporaryRoot) {
     const auto bytes = makeDplPalette({{1, 4, 9}, {32, 63}}, 0, 0);
     const auto result = es2::DplPalette::parse(bytes);
@@ -758,11 +843,11 @@ void testMformsTableParse() {
     require(static_cast<bool>(parsed), parsed.error);
     require(parsed.table->records().size() == 2 &&
                 parsed.table->records()[0].size() == es2::MformsTable::PairsPerRecord &&
-                parsed.table->records()[0][0].first == -14 &&
-                parsed.table->records()[0][0].second == -13 &&
-                parsed.table->records()[1][6].first == 12 &&
-                parsed.table->records()[1][6].second == 13,
-            "MFORMS count, records, or signed coordinate pairs were parsed incorrectly.");
+                parsed.table->records()[0][0].firstRawWord == -14 &&
+                parsed.table->records()[0][0].secondRawWord == -13 &&
+                parsed.table->records()[1][6].firstRawWord == 12 &&
+                parsed.table->records()[1][6].secondRawWord == 13,
+            "MFORMS count, records, or signed raw-word pairs were parsed incorrectly.");
 
     require(!es2::MformsTable::parse({}),
             "MFORMS parser accepted an empty input.");
@@ -1000,7 +1085,7 @@ void testDtsShapeParsesNestedPartsAndGeometry() {
                 result.shape->polygonCount == 1,
             "DTS part and geometry counts were not parsed correctly.");
     require(result.shape->groups.size() == 1 &&
-                result.shape->groups[0].points[0] ==
+                result.shape->groups[0].rawPointCoordinates[0] ==
                     std::array<std::int16_t, 3>{-5, 6, 12} &&
                 result.shape->groups[0].vertexIndices ==
                     std::vector<std::uint16_t>({0, 0, 0}) &&
@@ -1029,7 +1114,7 @@ void testDtsShapeParsesNestedPartsAndGeometry() {
 void testDtsWireframePreview() {
     es2::DtsShapeSummary shape;
     es2::DtsGroupGeometry group;
-    group.points = {
+    group.rawPointCoordinates = {
         {0, 0, 0},
         {10, 0, 0},
         {10, 10, 0},
@@ -1102,7 +1187,7 @@ void testDtsAnimationShapeBoundary() {
                 result.shape->animation->transitions[0].destinationSequence == 0 &&
                 result.shape->animation->transitions[0].destinationFrame == 0 &&
                 result.shape->animation->poses.size() == 1 &&
-                result.shape->animation->poses[0].translations ==
+                result.shape->animation->poses[0].rawTranslationWords ==
                     std::array<std::int16_t, 3>{0, -5, 7} &&
                 result.shape->animation->defaultPoseIndices ==
                     std::vector<std::int16_t>{0} &&
@@ -1237,112 +1322,129 @@ void testDtsObjectStreamRejectsMalformedData() {
             "DTS shape with trailing bytes should be rejected.");
 }
 
-void testSimulationClock() {
-    using Clock = es2::SimulationClock::Clock;
-    const auto start = Clock::time_point{};
-    es2::SimulationClock clock(start);
+void testModernClockLoop() {
+    es2::ModernClockLoop clock(3000, 0);
+    auto update = clock.advanceAt(50);
+    require(update.stepCount == 0 &&
+                std::abs(update.interpolationAlpha - 0.5) < 1e-9,
+            "Modern clock did not retain a partial fixed step.");
 
-    const auto first = clock.advanceAt(start + std::chrono::milliseconds(16));
-    require(first == std::chrono::duration<double>(0.016),
-            "Simulation clock returned an incorrect elapsed duration.");
+    update = clock.advanceAt(100);
+    require(update.stepCount == 1 && update.interpolationAlpha < 1e-9,
+            "Modern clock did not emit a fixed step at its boundary.");
 
-    const auto irregular = clock.advanceAt(start + std::chrono::milliseconds(41));
-    require(irregular == std::chrono::duration<double>(0.025),
-            "Simulation clock did not preserve irregular frame durations.");
+    update = clock.advanceAt(325);
+    require(update.stepCount == 2 &&
+                std::abs(update.interpolationAlpha - 0.25) < 1e-9,
+            "Modern clock did not preserve irregular elapsed time.");
 
-    const auto nonMonotonic = clock.advanceAt(start + std::chrono::milliseconds(40));
-    require(nonMonotonic == es2::SimulationClock::Delta::zero(),
-            "Simulation clock should ignore non-monotonic timestamps.");
+    update = clock.advanceAt(300);
+    require(update.stepCount == 0 &&
+                std::abs(update.interpolationAlpha - 0.25) < 1e-9,
+            "Modern clock mishandled a non-monotonic counter.");
 
-    const auto afterNonMonotonic = clock.advanceAt(start + std::chrono::milliseconds(50));
-    require(afterNonMonotonic == std::chrono::duration<double>(0.009),
-            "Non-monotonic timestamp changed the simulation clock baseline.");
+    clock.reset(1000);
+    update = clock.advanceAt(4000);
+    const auto expectedDropped = 25.0 * clock.fixedDeltaSeconds();
+    require(update.stepCount == es2::ModernClockLoop::DefaultMaximumCatchUpSteps &&
+                std::abs(update.droppedTimeSeconds - expectedDropped) < 1e-9 &&
+                std::abs(update.interpolationAlpha) < 1e-9,
+            "Modern clock did not cap catch-up and report discarded time.");
+    update = clock.advanceAt(4030);
+    require(update.stepCount == 0 &&
+                std::abs(update.interpolationAlpha - 0.3) < 1e-9,
+            "Modern clock did not preserve the fractional remainder after catch-up.");
 
-    clock.reset(start + std::chrono::seconds(2));
-    const auto afterReset = clock.advanceAt(start + std::chrono::seconds(3));
-    require(afterReset == std::chrono::duration<double>(1.0),
-            "Simulation clock reset did not replace its time baseline.");
-
-    clock.reset(start);
-    require(clock.advanceAt(start) == es2::SimulationClock::Delta::zero(),
-            "Simulation clock reset produced a nonzero delta at its baseline.");
+    const auto rejected = [](std::uint64_t frequency, double rate, std::uint32_t limit) {
+        try {
+            static_cast<void>(es2::ModernClockLoop(frequency, 0, rate, limit));
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    require(rejected(0, 30.0, 5),
+            "Modern clock accepted a zero counter frequency.");
+    require(rejected(3000, 0.0, 5),
+            "Modern clock accepted a non-positive simulation rate.");
+    require(rejected(3000, 30.0, 0),
+            "Modern clock accepted a zero catch-up limit.");
 }
 
-void testFixedStepAccumulator() {
-    using Accumulator = es2::FixedStepAccumulator;
-    using Delta = Accumulator::Delta;
-    Accumulator accumulator;
-    const auto halfStep = Accumulator::fixedStep() / 2.0;
-    auto update = accumulator.advance(halfStep);
-    require(update && update->tickCount == 0 &&
-                std::abs(update->interpolationAlpha - 0.5) < 1e-9,
-            "Fixed-step accumulator did not retain a partial tick.");
+void testSimulationCadenceIndependence() {
+    const auto runSchedule = [](std::uint32_t renderHz) {
+        constexpr std::uint64_t CounterFrequency = 14400;
+        es2::ModernClockLoop clock(CounterFrequency, 0);
+        es2::ArenaSimulation simulation;
+        const auto counterStep = CounterFrequency / renderHz;
+        for (std::uint32_t frame = 1; frame <= renderHz / 2; ++frame) {
+            const auto update = clock.advanceAt(counterStep * frame);
+            for (std::uint32_t step = 0; step < update.stepCount; ++step) {
+                simulation.tick({.fire = true}, clock.fixedDeltaSeconds());
+            }
+        }
+        require(clock.totalSteps() == 15,
+                "Render cadence changed the fixed-step simulation duration.");
+        return simulation.snapshot();
+    };
 
-    update = accumulator.advance(halfStep);
-    require(update && update->tickCount == 1 &&
-                update->interpolationAlpha < 1e-9,
-            "Fixed-step accumulator did not emit a tick at the fixed interval.");
-
-    accumulator.reset();
-    update = accumulator.advance(Delta{0.01});
-    require(update && update->tickCount == 0,
-            "Fixed-step accumulator emitted a tick too early.");
-    update = accumulator.advance(Delta{0.02});
-    require(update && update->tickCount == 0,
-            "Fixed-step accumulator did not preserve irregular frame deltas.");
-    update = accumulator.advance(Delta{0.07});
-    require(update && update->tickCount == 3 &&
-                std::abs(update->interpolationAlpha) < 1e-9,
-            "Fixed-step accumulator produced incorrect ticks for irregular frames.");
-
-    accumulator.reset();
-    update = accumulator.advance(Delta{1.0});
-    const auto expectedDropped =
-        Accumulator::fixedStep() * (Accumulator::TicksPerSecond -
-                                    Accumulator::MaximumCatchUpTicks);
-    require(update && update->tickCount == Accumulator::MaximumCatchUpTicks &&
-                std::abs((update->droppedTime - expectedDropped).count()) < 1e-9 &&
-                std::abs(update->interpolationAlpha) < 1e-9,
-            "Fixed-step accumulator did not cap catch-up and report dropped time.");
-    update = accumulator.advance(Delta{0.01});
-    require(update && update->tickCount == 0 &&
-                std::abs(update->interpolationAlpha - 0.3) < 1e-9,
-            "Fixed-step accumulator did not retain the post-catch-up remainder.");
-
-    const auto priorAlpha = accumulator.interpolationAlpha();
-    require(!accumulator.advance(Delta{-0.1}) &&
-                !accumulator.advance(Delta{std::numeric_limits<double>::infinity()}) &&
-                accumulator.interpolationAlpha() == priorAlpha,
-            "Fixed-step accumulator accepted invalid time or changed state on rejection.");
-
-    accumulator.reset();
-    require(accumulator.interpolationAlpha() == 0.0,
-            "Fixed-step accumulator reset did not clear its remainder.");
+    const auto at60Hz = runSchedule(60);
+    const auto at120Hz = runSchedule(120);
+    const auto at240Hz = runSchedule(240);
+    for (const auto* snapshot : {&at120Hz, &at240Hz}) {
+        require(snapshot->player.xMeters == at60Hz.player.xMeters &&
+                    snapshot->player.yMeters == at60Hz.player.yMeters &&
+                    snapshot->player.headingRadians == at60Hz.player.headingRadians &&
+                    snapshot->enemy.xMeters == at60Hz.enemy.xMeters &&
+                    snapshot->enemy.yMeters == at60Hz.enemy.yMeters &&
+                    snapshot->enemy.headingRadians == at60Hz.enemy.headingRadians &&
+                    snapshot->outcome == at60Hz.outcome &&
+                    snapshot->projectiles.size() == at60Hz.projectiles.size(),
+                "Equivalent elapsed time produced different arena states by render cadence.");
+        for (std::size_t index = 0; index < at60Hz.projectiles.size(); ++index) {
+            require(snapshot->projectiles[index].xMeters ==
+                        at60Hz.projectiles[index].xMeters &&
+                        snapshot->projectiles[index].yMeters ==
+                        at60Hz.projectiles[index].yMeters,
+                    "Equivalent elapsed time produced different projectile states.");
+        }
+    }
 }
 
 void testArenaSimulation() {
     es2::ArenaSimulation simulation;
     const auto initialPlayer = simulation.player();
-    simulation.tick({.moveForward = true});
-    require(std::abs(simulation.player().x - (initialPlayer.x + 0.6F)) < 1e-5F &&
-                std::abs(simulation.player().y - initialPlayer.y) < 1e-5F,
-            "Arena player did not move at its fixed-step speed.");
+    constexpr double FixedStepSeconds = 1.0 / 30.0;
+    bool rejectedInvalidDelta = false;
+    try {
+        simulation.tick({}, 0.0);
+    } catch (const std::invalid_argument&) {
+        rejectedInvalidDelta = true;
+    }
+    require(rejectedInvalidDelta && simulation.player().xMeters == initialPlayer.xMeters,
+            "Arena simulation accepted an invalid delta or changed state on rejection.");
+
+    simulation.tick({.moveForward = true}, FixedStepSeconds);
+    require(std::abs(simulation.player().xMeters -
+                     (initialPlayer.xMeters + 0.6F)) < 1e-5F &&
+                std::abs(simulation.player().yMeters - initialPlayer.yMeters) < 1e-5F,
+            "Arena player did not move at its SI-unit speed.");
 
     simulation.reset();
-    simulation.tick({.turnRight = true});
+    simulation.tick({.turnRight = true}, FixedStepSeconds);
     require(std::abs(simulation.player().headingRadians - 0.08F) < 1e-5F,
-            "Arena player turn rate did not use the fixed simulation step.");
+            "Arena player angular velocity did not use elapsed seconds.");
 
     simulation.reset();
-    simulation.tick({.fire = true});
+    simulation.tick({.fire = true}, FixedStepSeconds);
     require(simulation.projectiles().size() == 1,
             "Arena firing did not spawn a projectile.");
     for (int tick = 0; tick < 8; ++tick) {
-        simulation.tick({.fire = true});
+        simulation.tick({.fire = true}, FixedStepSeconds);
     }
     require(simulation.projectiles().size() == 1,
             "Arena weapon cooldown allowed firing too quickly.");
-    simulation.tick({.fire = true});
+    simulation.tick({.fire = true}, FixedStepSeconds);
     require(simulation.projectiles().size() == 2,
             "Arena weapon did not fire again after its cooldown.");
 
@@ -1350,13 +1452,13 @@ void testArenaSimulation() {
     for (int tick = 0; tick < 120 &&
                         simulation.outcome() == es2::ArenaOutcome::InProgress;
          ++tick) {
-        simulation.tick({.fire = true});
+        simulation.tick({.fire = true}, FixedStepSeconds);
     }
     require(simulation.outcome() == es2::ArenaOutcome::Victory &&
                 simulation.enemy().health == 0,
             "Arena player could not defeat the approaching target.");
     const auto victoryHealth = simulation.player().health;
-    simulation.tick({.moveForward = true, .fire = true});
+    simulation.tick({.moveForward = true, .fire = true}, FixedStepSeconds);
     require(simulation.player().health == victoryHealth &&
                 simulation.outcome() == es2::ArenaOutcome::Victory,
             "Arena simulation continued after victory.");
@@ -1365,7 +1467,7 @@ void testArenaSimulation() {
     for (int tick = 0; tick < 400 &&
                         simulation.outcome() == es2::ArenaOutcome::InProgress;
          ++tick) {
-        simulation.tick({});
+        simulation.tick({}, FixedStepSeconds);
     }
     require(simulation.outcome() == es2::ArenaOutcome::Defeat &&
                 simulation.player().health == 0,
@@ -1377,6 +1479,40 @@ void testArenaSimulation() {
                 simulation.enemy().health == 3 &&
                 simulation.projectiles().empty(),
             "Arena reset did not restore the initial encounter.");
+}
+
+void testArenaInterpolation() {
+    constexpr double FixedStepSeconds = 1.0 / 30.0;
+    es2::ArenaSimulation simulation;
+    simulation.tick({.moveForward = true}, FixedStepSeconds);
+    const auto before = simulation.interpolatedState(0.0);
+    const auto middle = simulation.interpolatedState(0.5);
+    const auto after = simulation.interpolatedState(1.0);
+    require(std::abs(before.player.xMeters - 25.0F) < 1e-5F &&
+                std::abs(middle.player.xMeters - 25.3F) < 1e-5F &&
+                std::abs(after.player.xMeters - simulation.player().xMeters) < 1e-5F,
+            "Arena position interpolation failed at its boundaries or midpoint.");
+
+    simulation.reset();
+    for (int step = 0; step < 39; ++step) {
+        simulation.tick({.turnRight = true}, FixedStepSeconds);
+    }
+    simulation.tick({.turnRight = true}, FixedStepSeconds);
+    const auto wrappedAngle = simulation.interpolatedState(0.5).player.headingRadians;
+    require(std::abs(wrappedAngle) > 3.0F,
+            "Arena angle interpolation crossed the long path through zero.");
+
+    const auto rejected = [](double alpha) {
+        try {
+            static_cast<void>(es2::ArenaSimulation{}.interpolatedState(alpha));
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    require(rejected(-0.1) && rejected(1.1) &&
+                rejected(std::numeric_limits<double>::quiet_NaN()),
+            "Arena interpolation accepted an invalid alpha.");
 }
 
 void testGameStateManagerTransitions() {
@@ -1418,14 +1554,18 @@ int main() {
         testMalformedConfigIsReported(temporaryDirectory.path());
         testDuplicateConfigEntryIsReported(temporaryDirectory.path());
         testResolveInstallationRoot(temporaryDirectory.path());
+        testResolveAssetRootRequiresAPath();
         testResolveDataDirectory(temporaryDirectory.path());
         testRejectInstallationWithoutArchives(temporaryDirectory.path());
+        testRejectInstallationWithoutDataDirectory(temporaryDirectory.path());
         testResolveCaseInsensitiveDirectories(temporaryDirectory.path());
         testBinaryReaderBoundsAndEndian();
         testOpenReadAndStreamArchive(temporaryDirectory.path());
         testRejectMalformedVolumeArchives(temporaryDirectory.path());
         testVolumeFileSystemMountAndPrecedence(temporaryDirectory.path());
         testVolumeFileSystemHonorsProgramMask(temporaryDirectory.path());
+        testVolumeFileSystemContainsFile(temporaryDirectory.path());
+        testVfsLegalGate(temporaryDirectory.path());
         testDplPaletteParse(temporaryDirectory.path());
         testPalettedBitmapDecode();
         testDplPaletteRejectsMalformedData();
@@ -1440,9 +1580,10 @@ int main() {
         testDtsAnimationShapeBoundary();
         testDtsOpaqueTransformAndBspRetention();
         testDtsObjectStreamRejectsMalformedData();
-        testSimulationClock();
-        testFixedStepAccumulator();
+        testModernClockLoop();
+        testSimulationCadenceIndependence();
         testArenaSimulation();
+        testArenaInterpolation();
         testGameStateManagerTransitions();
     } catch (const std::exception& exception) {
         std::cerr << exception.what() << '\n';

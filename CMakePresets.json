@@ -1,0 +1,55 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "linux-tumbleweed-x64",
+      "displayName": "openSUSE Tumbleweed x64 (GCC / Ninja / Vulkan / Wayland)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-tumbleweed-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "linux-clang-x64",
+      "displayName": "openSUSE Tumbleweed Clang + LLD (Ninja / Vulkan)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-clang-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "macos-arm64",
+      "displayName": "macOS Apple Silicon (arm64 / Ninja / Metal)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/macos-arm64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_ARCHITECTURES": "arm64"
+      }
+    },
+    {
+      "name": "windows-x64",
+      "displayName": "Windows x64 (Ninja / MSVC)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "ipados-arm64",
+      "displayName": "iPadOS (Xcode / Metal / ARM64)",
+      "generator": "Xcode",
+      "binaryDir": "${sourceDir}/build/ipados-arm64",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "16.0"
+      }
+    }
+  ]
+}

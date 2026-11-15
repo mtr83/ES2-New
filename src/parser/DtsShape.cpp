@@ -178,7 +178,7 @@ bool parseGroupBody(
         geometry.vertexIndices.push_back(pointIndex);
     }
 
-    geometry.points.reserve(pointCount);
+    geometry.rawPointCoordinates.reserve(pointCount);
     for (std::uint16_t index = 0; index < pointCount; ++index) {
         std::array<std::int16_t, 3> point{};
         for (auto& coordinate : point) {
@@ -186,7 +186,7 @@ bool parseGroupBody(
                 return false;
             }
         }
-        geometry.points.push_back(point);
+        geometry.rawPointCoordinates.push_back(point);
     }
     geometry.surfaces.reserve(surfaceCount);
     for (std::uint16_t index = 0; index < surfaceCount; ++index) {

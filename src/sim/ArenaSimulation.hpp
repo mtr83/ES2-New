@@ -14,17 +14,18 @@ struct ArenaInput {
 };
 
 struct ArenaActor {
-    float x = 0.0F;
-    float y = 0.0F;
+    float xMeters = 0.0F;
+    float yMeters = 0.0F;
     float headingRadians = 0.0F;
     std::uint8_t health = 0;
 };
 
 struct ArenaProjectile {
-    float x = 0.0F;
-    float y = 0.0F;
-    float velocityX = 0.0F;
-    float velocityY = 0.0F;
+    float xMeters = 0.0F;
+    float yMeters = 0.0F;
+    float velocityXMetersPerSecond = 0.0F;
+    float velocityYMetersPerSecond = 0.0F;
+    std::uint64_t id = 0;
 };
 
 enum class ArenaOutcome {
@@ -33,26 +34,35 @@ enum class ArenaOutcome {
     Defeat
 };
 
+struct ArenaSnapshot {
+    ArenaActor player;
+    ArenaActor enemy;
+    std::vector<ArenaProjectile> projectiles;
+    ArenaOutcome outcome = ArenaOutcome::InProgress;
+};
+
 class ArenaSimulation {
 public:
-    static constexpr float TickSeconds = 1.0F / 30.0F;
-
     ArenaSimulation() noexcept;
 
     void reset() noexcept;
-    void tick(const ArenaInput& input);
+    void tick(const ArenaInput& input, double dtSeconds);
 
     const ArenaActor& player() const noexcept;
     const ArenaActor& enemy() const noexcept;
     const std::vector<ArenaProjectile>& projectiles() const noexcept;
     ArenaOutcome outcome() const noexcept;
+    ArenaSnapshot snapshot() const;
+    ArenaSnapshot interpolatedState(double alpha) const;
 
 private:
     ArenaActor player_;
     ArenaActor enemy_;
     std::vector<ArenaProjectile> projectiles_;
-    std::uint16_t fireCooldownTicks_ = 0;
-    std::uint16_t enemyDamageCooldownTicks_ = 0;
+    ArenaSnapshot previous_;
+    double fireCooldownSeconds_ = 0.0;
+    double enemyDamageCooldownSeconds_ = 0.0;
+    std::uint64_t nextProjectileId_ = 1;
     ArenaOutcome outcome_ = ArenaOutcome::InProgress;
 };
 

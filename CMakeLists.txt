@@ -18,6 +18,7 @@ add_library(es2_core
     src/core/BinaryReader.cpp
     src/core/Config.cpp
     src/core/GameStateManager.cpp
+    src/core/VfsLegalGate.cpp
     src/core/VolArchive.cpp
     src/core/VolFileSystem.cpp
     src/parser/DbmBitmap.cpp
@@ -29,7 +30,6 @@ add_library(es2_core
     src/render/DtsWireframePreview.cpp
     src/render/PalettedBitmap.cpp
     src/sim/ArenaSimulation.cpp
-    src/sim/SimulationClock.cpp
 )
 target_include_directories(es2_core PUBLIC src)
 target_compile_features(es2_core PUBLIC cxx_std_20)

@@ -204,12 +204,12 @@ DtsAnimationResult DtsAnimationParser::parse(std::span<const std::byte> bytes) {
     animation.poses.reserve(poseCount);
     for (std::uint16_t index = 0; index < poseCount; ++index) {
         DtsAnimationPose pose;
-        for (auto& rotation : pose.rotations) {
+        for (auto& rotation : pose.rawRotationWords) {
             if (!reader.readU16LE(rotation, error)) {
                 return {std::nullopt, std::move(error)};
             }
         }
-        for (auto& translation : pose.translations) {
+        for (auto& translation : pose.rawTranslationWords) {
             if (!readI16(reader, translation, error)) {
                 return {std::nullopt, std::move(error)};
             }

@@ -1,6 +1,8 @@
 #include "core/AssetPaths.hpp"
 #include "core/Config.hpp"
 #include "core/GameStateManager.hpp"
+#include "core/ModernClockLoop.hpp"
+#include "core/VfsLegalGate.hpp"
 #include "core/VolFileSystem.hpp"
 #include "parser/DbmBitmap.hpp"
 #include "parser/DplPalette.hpp"
@@ -9,11 +11,11 @@
 #include "render/DtsWireframePreview.hpp"
 #include "render/PalettedBitmap.hpp"
 #include "sim/ArenaSimulation.hpp"
-#include "sim/SimulationClock.hpp"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -153,7 +155,7 @@ bool renderDtsPreview(
 bool renderSimulation(
     SDL_Renderer* renderer,
     SDL_Texture* terrainTexture,
-    const es2::ArenaSimulation& arena,
+    const es2::ArenaSnapshot& arena,
     const es2::DtsShapeSummary* dtsPreview,
     std::string_view dtsModelPath,
     double elapsedSeconds,
@@ -194,9 +196,9 @@ bool renderSimulation(
     const auto toScreenY = [](float worldY) {
         return 162.0F + worldY * 2.4F;
     };
-    const auto& player = arena.player();
-    const auto playerX = toScreenX(player.x);
-    const auto playerY = toScreenY(player.y);
+    const auto& player = arena.player;
+    const auto playerX = toScreenX(player.xMeters);
+    const auto playerY = toScreenY(player.yMeters);
     for (float x = 38; x < 370; x += 36) {
         if (!drawLine(renderer, x, 153, x, 411, 31, 54, 42)) {
             return false;
@@ -214,20 +216,20 @@ bool renderSimulation(
                   210, 220, 180)) {
         return false;
     }
-    if (arena.enemy().health > 0) {
-        const auto enemyX = toScreenX(arena.enemy().x);
-        const auto enemyY = toScreenY(arena.enemy().y);
+    if (arena.enemy.health > 0) {
+        const auto enemyX = toScreenX(arena.enemy.xMeters);
+        const auto enemyY = toScreenY(arena.enemy.yMeters);
         if (!fillRect(renderer, {enemyX - 5, enemyY - 5, 10, 10}, 180, 62, 52) ||
             !drawLine(renderer, enemyX, enemyY,
-                      enemyX + std::cos(arena.enemy().headingRadians) * 10.0F,
-                      enemyY + std::sin(arena.enemy().headingRadians) * 10.0F,
+                      enemyX + std::cos(arena.enemy.headingRadians) * 10.0F,
+                      enemyY + std::sin(arena.enemy.headingRadians) * 10.0F,
                       220, 130, 100)) {
             return false;
         }
     }
-    for (const auto& projectile : arena.projectiles()) {
-        if (!fillRect(renderer, {toScreenX(projectile.x) - 2,
-                                 toScreenY(projectile.y) - 2, 4, 4},
+    for (const auto& projectile : arena.projectiles) {
+        if (!fillRect(renderer, {toScreenX(projectile.xMeters) - 2,
+                                 toScreenY(projectile.yMeters) - 2, 4, 4},
                       238, 201, 93)) {
             return false;
         }
@@ -240,13 +242,13 @@ bool renderSimulation(
     const auto healthLabel = std::string("HERC ARMOR: ") +
                              std::to_string(player.health) + " / 5";
     const auto enemyLabel = std::string("TARGET: ") +
-                            std::to_string(arena.enemy().health) + " / 3";
+                            std::to_string(arena.enemy.health) + " / 3";
     if (!SDL_RenderDebugText(renderer, 16, 422, healthLabel.c_str()) ||
         !SDL_RenderDebugText(renderer, 190, 422, enemyLabel.c_str())) {
         return false;
     }
-    if (arena.outcome() != es2::ArenaOutcome::InProgress) {
-        const auto* message = arena.outcome() == es2::ArenaOutcome::Victory
+    if (arena.outcome != es2::ArenaOutcome::InProgress) {
+        const auto* message = arena.outcome == es2::ArenaOutcome::Victory
                                   ? "TARGET DESTROYED - R TO RESTART"
                                   : "HERC DISABLED - R TO RESTART";
         if (!fillRect(renderer, {40, 260, 282, 36}, 5, 14, 21) ||
@@ -264,7 +266,7 @@ bool renderFrame(
     SDL_Renderer* renderer,
     SDL_Texture* shellBackground,
     SDL_Texture* terrainTexture,
-    const es2::ArenaSimulation& arena,
+    const es2::ArenaSnapshot& arena,
     const es2::DtsShapeSummary* dtsPreview,
     std::string_view dtsModelPath,
     es2::GameState state,
@@ -448,9 +450,10 @@ std::string modelTitle(const std::string& assetPath) {
 }
 
 void printUsage(const char* executable) {
-    std::cout << "Usage: " << executable << " [--assets PATH] [--help]\n"
-              << "  --assets PATH  Original game installation root or its DATA directory.\n"
-              << "  --help         Show this message.\n";
+    std::cout << "Usage: " << executable << " [--data-path PATH] [--assets PATH] [--help]\n"
+              << "  --data-path PATH  Original installation root, DATA directory, or CD mount.\n"
+              << "  --assets PATH     Compatibility alias for --data-path.\n"
+              << "  --help            Show this message.\n";
 }
 
 bool parseArguments(int argc, char** argv, std::filesystem::path& selectedAssets) {
@@ -460,9 +463,9 @@ bool parseArguments(int argc, char** argv, std::filesystem::path& selectedAssets
             printUsage(argv[0]);
             return false;
         }
-        if (argument == "--assets") {
+        if (argument == "--data-path" || argument == "--assets") {
             if (index + 1 >= argc) {
-                std::cerr << "--assets requires a directory path.\n";
+                std::cerr << argument << " requires a directory path.\n";
                 return false;
             }
             selectedAssets = argv[++index];
@@ -498,36 +501,103 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
     auto config = std::move(configResult.config);
+    std::vector<std::pair<std::filesystem::path, std::string>> candidates;
+    const auto addCandidate = [&candidates](
+                                  const std::filesystem::path& path,
+                                  std::string source) {
+        if (path.empty()) {
+            return;
+        }
+        const auto normalized = path.lexically_normal();
+        const auto duplicate = std::find_if(
+            candidates.begin(), candidates.end(), [&normalized](const auto& candidate) {
+                return candidate.first.lexically_normal() == normalized;
+            });
+        if (duplicate == candidates.end()) {
+            candidates.emplace_back(path, std::move(source));
+        }
+    };
     if (!selectedAssets.empty()) {
-        config.assetRoot = selectedAssets;
-    }
-    if (config.assetRoot.empty()) {
-        std::cerr << "Original game assets have not been selected. Set the path with:\n"
-                  << "  " << argv[0] << " --assets <installation-root-or-DATA-directory>\n";
-        return EXIT_FAILURE;
-    }
-
-    const auto assetPaths = es2::resolveAssetRoot(config.assetRoot);
-    if (!assetPaths) {
-        std::cerr << assetPaths.error << "\nUpdate the path with --assets <directory>.\n";
-        return EXIT_FAILURE;
+        addCandidate(selectedAssets, "--data-path");
+    } else {
+        addCandidate(config.assetRoot, "saved configuration");
+        addCandidate("./orig_data", "./orig_data");
+        if (const char* basePath = SDL_GetBasePath()) {
+            const std::filesystem::path executableDirectory(basePath);
+            addCandidate(executableDirectory / "orig_data", "executable directory/orig_data");
+            addCandidate(executableDirectory, "executable directory");
+        }
     }
 
-    config.assetRoot = assetPaths.paths->installRoot;
+    constexpr std::array RequiredRuntimeFiles{
+        es2::RequiredRetailFile{"DBM/BAY1.DBM", es2::ShellVolumeMask},
+        es2::RequiredRetailFile{"DPL/BAY.DPL", es2::ShellVolumeMask},
+        es2::RequiredRetailFile{"DBA/MOON.DBA", es2::SimulationVolumeMask},
+        es2::RequiredRetailFile{"DPL/WORLD0.DPL", es2::SimulationVolumeMask}
+    };
+    std::optional<es2::AssetPaths> acceptedAssetPaths;
+    es2::VolFileSystem volumes;
+    std::vector<std::string> candidateFailures;
     std::string configError;
+    for (const auto& [candidate, source] : candidates) {
+        const auto assetPathResult = es2::resolveAssetRoot(candidate);
+        if (!assetPathResult) {
+            candidateFailures.push_back(
+                source + " ('" + candidate.string() + "'): " + assetPathResult.error);
+            continue;
+        }
+
+        es2::VolFileSystem candidateVolumes;
+        if (!candidateVolumes.mountDirectory(
+                assetPathResult.paths->volumeDirectory, configError)) {
+            candidateFailures.push_back(
+                source + " ('" + candidate.string() + "'): " + configError);
+            continue;
+        }
+
+        const auto legalGate = es2::VfsLegalGate::verify(candidateVolumes, RequiredRuntimeFiles);
+        if (!legalGate) {
+            std::string failure = legalGate.error;
+            for (const auto& missing : legalGate.missingFiles) {
+                if (!failure.empty()) {
+                    failure += '\n';
+                }
+                failure += "Missing required VOL member: " + missing;
+            }
+            candidateFailures.push_back(
+                source + " ('" + candidate.string() + "'): " + failure);
+            continue;
+        }
+
+        acceptedAssetPaths = *assetPathResult.paths;
+        volumes = std::move(candidateVolumes);
+        config.assetRoot = acceptedAssetPaths->installRoot;
+        break;
+    }
+    if (!acceptedAssetPaths) {
+        std::cerr << "No valid EarthSiege 2 retail data installation was found.\n";
+        for (const auto& failure : candidateFailures) {
+            std::cerr << "  " << failure << '\n';
+        }
+        return EXIT_FAILURE;
+    }
+    for (const auto& failure : candidateFailures) {
+        std::cerr << "Skipping invalid asset candidate: " << failure << '\n';
+    }
+
     if (!es2::saveConfig(configFile, config, configError)) {
         std::cerr << configError << '\n';
         return EXIT_FAILURE;
     }
 
-    es2::VolFileSystem volumes;
-    if (!volumes.mountDirectory(assetPaths.paths->volumeDirectory, configError)) {
-        std::cerr << "Cannot mount original game volume archives: " << configError << '\n';
-        return EXIT_FAILURE;
-    }
-
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::cerr << "Cannot initialize SDL: " << SDL_GetError() << '\n';
+        return EXIT_FAILURE;
+    }
+    const auto performanceFrequency = SDL_GetPerformanceFrequency();
+    if (performanceFrequency == 0) {
+        std::cerr << "SDL reported a zero performance-counter frequency.\n";
+        SDL_Quit();
         return EXIT_FAILURE;
     }
 
@@ -628,12 +698,13 @@ int main(int argc, char** argv) {
 
     bool running = true;
     es2::GameStateManager states;
-    es2::SimulationClock simulationClock;
-    es2::FixedStepAccumulator simulationTicks;
+    es2::ModernClockLoop simulationClock(
+        performanceFrequency, SDL_GetPerformanceCounter());
     es2::ArenaSimulation arena;
     double previousElapsedSeconds = 0.0;
     double elapsedSeconds = 0.0;
     double renderElapsedSeconds = 0.0;
+    double renderInterpolationAlpha = 0.0;
     constexpr float RotationIncrement = 0.261799388F;
     constexpr float FullRotation = 6.28318530718F;
     float manualRotation = 0.0F;
@@ -737,11 +808,11 @@ int main(int argc, char** argv) {
             if (commandResult == es2::GameCommandResult::ExitRequested) {
                 running = false;
             } else if (commandResult == es2::GameCommandResult::StateChanged) {
-                simulationClock.reset();
-                simulationTicks.reset();
+                simulationClock.reset(SDL_GetPerformanceCounter());
                 if (states.currentState() == es2::GameState::Simulation) {
                     previousElapsedSeconds = 0.0;
                     elapsedSeconds = 0.0;
+                    renderInterpolationAlpha = 0.0;
                     arena.reset();
                 }
                 const auto title = states.currentState() == es2::GameState::Simulation
@@ -769,37 +840,33 @@ int main(int argc, char** argv) {
                 .moveBackward = keyboard[SDL_SCANCODE_S],
                 .fire = keyboard[SDL_SCANCODE_SPACE]
             };
-            const auto update = simulationTicks.advance(simulationClock.advance());
-            if (!update) {
-                std::cerr << "Cannot advance fixed-step simulation clock.\n";
-                running = false;
-                continue;
-            }
-            const auto fixedStepSeconds =
-                es2::FixedStepAccumulator::fixedStep().count();
-            if (update->tickCount > 0) {
+            const auto update = simulationClock.advanceAt(SDL_GetPerformanceCounter());
+            const auto fixedStepSeconds = simulationClock.fixedDeltaSeconds();
+            renderInterpolationAlpha = update.interpolationAlpha;
+            if (update.stepCount > 0) {
                 previousElapsedSeconds =
-                    elapsedSeconds + fixedStepSeconds * (update->tickCount - 1);
-                elapsedSeconds += fixedStepSeconds * update->tickCount;
-                for (std::uint32_t tick = 0; tick < update->tickCount; ++tick) {
-                    arena.tick(arenaInput);
+                    elapsedSeconds + fixedStepSeconds * (update.stepCount - 1);
+                elapsedSeconds += fixedStepSeconds * update.stepCount;
+                for (std::uint32_t step = 0; step < update.stepCount; ++step) {
+                    arena.tick(arenaInput, fixedStepSeconds);
                 }
             }
             renderElapsedSeconds =
                 previousElapsedSeconds +
-                (elapsedSeconds - previousElapsedSeconds) * update->interpolationAlpha;
-            if (update->droppedTime > es2::SimulationClock::Delta::zero()) {
+                (elapsedSeconds - previousElapsedSeconds) * update.interpolationAlpha;
+            if (update.droppedTimeSeconds > 0.0) {
                 std::cerr << "Simulation catch-up capped; dropped "
-                          << update->droppedTime.count() << " seconds.\n";
+                          << update.droppedTimeSeconds << " seconds.\n";
             }
         } else {
-            simulationClock.reset();
-            simulationTicks.reset();
+            simulationClock.reset(SDL_GetPerformanceCounter());
             renderElapsedSeconds = 0.0;
+            renderInterpolationAlpha = 0.0;
         }
+        const auto renderArena = arena.interpolatedState(renderInterpolationAlpha);
         configError.clear();
         if (!renderFrame(
-                renderer, shellBackground, terrainTexture, arena,
+                renderer, shellBackground, terrainTexture, renderArena,
                 dtsShape ? &*dtsShape : nullptr,
                 dtsModels.empty() ? std::string_view{}
                                   : std::string_view(dtsModels[selectedModelIndex]),

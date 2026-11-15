@@ -5,11 +5,15 @@
 - The repository now has a CMake 3.25+ C++20 project with an `es2_core`
   library, an SDL3 application target, and CTest coverage.
 - `earth_siege_2` has an SDL startup/window loop and accepts an original
-  installation root or its `DATA/` directory through `--assets`.
+  installation root, its `DATA/` directory, or CD mount through `--data-path`
+  (`--assets` remains a compatibility alias).
 - The selected root is persisted in SDL's per-user preference directory as
   `es2_config.toml`.
-- Startup now parses and mounts all `.VOL` archives before initializing SDL.
-  The VFS returns entries from the highest-precedence mounted archive first.
+- Startup resolves explicit, saved, and default asset candidates; before SDL
+  initialization it parses/mounts the selected `.VOL` archives and verifies
+  the current prototype's required shell/simulation bitmap and palette
+  members through the VFS. The VFS returns entries from the
+  highest-precedence mounted archive first.
 - The core includes a bounded parser for the observed 256-color DPL palette
   variant; generated fixtures test valid and malformed cases.
 - The core includes bounded parsers for raw 8-bit DBM bitmaps and DBA/HBA
@@ -17,17 +21,19 @@
 - The core includes a bounded parser for the observed `MFORMS.DAT` layout:
   a 16-bit record count followed by seven signed 16-bit pairs per record.
   Generated fixtures cover signed values and malformed boundaries.
-- The core includes a fixed-tick arena prototype with player movement,
-  cooldown-based firing, projectile hits, contact damage, and terminal
-  outcomes. These game rules are invented placeholders; they are not evidence
-  of original EarthSiege 2 mechanics.
+- The core includes a fixed-step arena prototype driven by the SDL
+  performance-counter loop. Movement uses seconds, meters, meters per second,
+  and radians per second; cooldowns are seconds and the renderer interpolates
+  previous/current snapshots. These game rules and scales are invented
+  placeholders, not evidence of original EarthSiege 2 mechanics.
 - The core indexes DTS roots, retains TSShape geometry, and parses ANAnimList
   sequences, transitions, poses, defaults, and relation records. It also
   retains sequence-length words and raw transform and BSP records without
   interpreting their semantics.
 - Core tests cover configuration round-tripping, invalid and duplicate
   settings, installation-root and `DATA/` selection, missing archives, and
-  case-insensitive directory names.
+  case-insensitive directory names, plus generated VFS legal-gate, clock,
+  frame-cadence, cooldown, and interpolation cases.
 - The `ES2/` installation directory is ignored by Git and is not included in
   CMake targets. The program parses and indexes VOL containers, supports
   selected DPL and raw DBM/DBA/HBA payload formats, and validates DTS framing
@@ -86,12 +92,13 @@ itself establish codec support, format details, or save compatibility.
 
 ## Constraints and gaps to address
 
-- `resolveAssetRoot()` currently checks that `DATA/` and `VOL/` are readable
-  directories and that at least one `.VOL` file can be opened. It does not
-  parse archive contents or establish that a complete installation is
-  present.
-- Current asset-path tests use a generated placeholder `.VOL` file. They test
-  path validation only, not the original archive format.
+- `resolveAssetRoot()` checks `DATA/` and `VOL/`; startup now parses the
+  archives and verifies the four resources used by the current prototype
+  through the VFS. This narrow manifest does not establish that the complete
+  game's assets are present.
+- Legal-gate tests use generated VOL fixtures to test nested, case-insensitive
+  members, program masks, missing entries, and required sizes. Original archive
+  payloads remain out of tests and source control.
 - The bounded binary reader, read-only VOL archive/VFS, and DPL and
   DBM/DBA/HBA parsers now exist. The renderer is limited to paletted bitmap
   textures and a raw DTS geometry preview; gameplay simulation parsing and a
@@ -115,12 +122,14 @@ itself establish codec support, format details, or save compatibility.
   and zero transform records; 433 BSP parts contained 3,326 retained nodes.
 - The SDL window loop was compiled but not interactively exercised in the
   headless build environment.
-- An asset-independent frame clock uses `std::chrono::steady_clock`; a fixed
-  30 Hz accumulator schedules simulation ticks independent of render cadence.
-  Catch-up is capped at five ticks per frame, with excess whole ticks dropped
-  and reported, and a fractional remainder preserved for interpolation.
-  Generated tests cover irregular durations, tick boundaries, catch-up, and
-  invalid input. No gameplay simulation state or update logic exists yet.
+- `ModernClockLoop` consumes SDL performance-counter samples and schedules a
+  fixed 30 Hz simulation independent of render cadence. Catch-up is capped at
+  five steps per frame, excess elapsed time is reported, and the fractional
+  remainder is preserved for interpolation. `ArenaSimulation` accepts a
+  seconds-based delta, uses seconds-based cooldowns, and exposes interpolated
+  snapshots to rendering. Generated tests cover irregular counter values,
+  catch-up, invalid input, multiple render schedules, cooldowns, and
+  interpolation. These remain invented prototype mechanics.
 - An in-process game-state manager defaults to the shell and accepts explicit
   shell/simulation transitions without SDL or process launching. Resource
   lifecycle, state entry/exit hooks, and save handling remain unimplemented.
