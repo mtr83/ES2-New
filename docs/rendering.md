@@ -22,9 +22,10 @@ The Simulation state loads the first record from `DBA/MOON.DBA` with
 `DPL/WORLD0.DPL` and displays it as a terrain-texture placeholder behind a
 procedural HUD/grid. The array index has not been semantically verified, so
 this is an asset-loading/rendering smoke test rather than a reconstruction of
-mission terrain. The fixed 30 Hz accumulator advances the prototype arena
-simulation; the render loop currently displays its latest tick state without
-interpolation. The accumulator resets while outside the simulation state.
+mission terrain. The fixed 30 Hz loop advances the prototype arena simulation;
+the renderer interpolates actor and projectile positions from previous/current
+snapshots using the accumulator fraction. The accumulator resets while outside
+the simulation state.
 
 The simulation view lists `.DTS` resources from the simulation VFS and parses
 the selected resource's concatenated roots using the supported
@@ -59,3 +60,15 @@ choices, not yet configurable selections or a full hangar UI. The app does not
 render faithful DTS models, implement xBRZ, or evaluate SDL_GPU against
 Vulkan. Those decisions remain open until transforms/material bindings and
 target hardware can be tested.
+
+The current prototype Hangar and Simulation drawing paths are isolated in
+`src/ui/PrototypeViews.cpp`. `src/ui/PrototypeAssets.cpp` handles VFS
+bitmap/palette texture loading, DTS preview preparation, and ownership of the
+loaded prototype resource bundle; the underlying parsers remain in the
+SDL-independent `es2_core` library.
+`src/ui/PrototypeRuntime.cpp` owns prototype input handling, state transitions,
+and fixed-step simulation updates. `src/core/RuntimeAssetSetup.cpp` owns
+candidate search, VOL mounting, and the prototype's required-resource gate.
+`src/main.cpp` coordinates configuration, SDL startup, asset-bundle loading,
+and frame rendering. These are module boundaries for ongoing cleanup, not
+evidence that the final UI or render architecture is complete.

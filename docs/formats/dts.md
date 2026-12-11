@@ -54,6 +54,68 @@ cross-references, and coordinate conventions are not inferred.
 | TSShape transform records | `transformCount` records of 32 opaque bytes after the sequence-length words. | Record size and placement are validated; the surveyed corpus has zero transform records. | Retain bytes; no internal fields or numeric conversions are established. |
 | Sequence/frame/transition ticks | Unsigned 16-bit words in sequence, frame, and transition records. | The values and references are structurally checked, but tick frequency and playback meaning are unknown. | Preserve as integer ticks; do not convert to seconds. |
 
+## Legacy runtime class-registry cross-check
+
+The local `DBSIM.EXE` registers class entries as a serialized tag, callback
+address, and class-name pointer. The relevant entries are:
+
+| Class | Serialized tag / registry key | Registered callback VA |
+|---|---:|---:|
+| TSShape | `0x00140008` | `0x00490c5c` |
+| TSGouraudPoly | `0x00140009` | `0x0048e398` |
+| ANSequence | `0x001e0001` | `0x004912e4` |
+| ANAnimList | `0x001e0002` | `0x00491944` |
+| ANShape | `0x001e0003` | `0x00492058` |
+| ANCyclicSequence | `0x001e0004` | `0x00491894` |
+
+These registry keys match the corresponding serialized tags; there is no
+one-greater mapping for these entries. In particular, `0x0048e398` is the
+TSGouraudPoly callback, not TSShape. The object factory at `0x0047a038` reads
+the serialized tag, looks it up with `0x0047a394` in registry banks rooted at
+`0x006c58b8`, and calls the matching entry's `+0x04` callback.
+
+The global context initialized by `0x0047a2f0` is a scratch arena, not the
+asset input stream: its base pointer, size, and cursor occupy offsets 0, 4,
+and 8. The helpers at `0x0047a17c` and `0x0047a1bc` return a bounded
+`base + cursor` slice and advance the cursor; they do not copy asset bytes.
+Out-of-range requests take the `0x004773e4` path. The actual input stream is
+passed separately to the class callbacks. For example, `0x00492324` performs
+a two-byte read through that stream object's virtual `+0x18` method.
+
+The callbacks initialize arena slices before dispatching through their
+virtual `+0x0c` readers:
+
+| Class | Arena request | Final vtable pointer | `+0x0c` reader |
+|---|---:|---:|---:|
+| TSShape | `0x2a` bytes | `0x004a6331` | `0x00490d5c` |
+| ANSequence | `0x1a` bytes | `0x004a6864` | `0x004913e4` |
+| ANCyclicSequence | `0x1a` bytes | `0x004a6828` | `0x004913e4` |
+| ANAnimList | `0x22` bytes | `0x004a67fc` | `0x00491aa4` |
+| ANShape | `0x2e` bytes | `0x004a67c8` | `0x00492138` |
+
+These are program-written dispatch pointers in scratch objects, not vtable
+values copied from `.DTS` bytes. The TSShape reader `0x00490d5c` is also called
+by the ANShape reader, which then dispatches its nested object through
+`0x0047a038`; the observed nested class is ANAnimList. The ANAnimList reader
+recursively dispatches its sequence objects and reads its counted arrays.
+
+The ANSequence reader `0x004913e4` reads four 16-bit fields at in-memory
+offsets `0x04`, `0x06`, `0x08`, and `0x0a`, then a further count at `0x10`.
+Those counts size 6-byte, 2-byte, and count-product 2-byte arrays. Its size
+method returns `10 + 6*n + 2*m + 2*n*m`; ANCyclicSequence shares this reader.
+The ANAnimList reader `0x00491aa4` reads signed-extended 16-bit counts at
+in-memory offsets `0x04`, `0x0a`, `0x10`, `0x16`, and `0x1c`, using 4-, 4-,
+12-, 2-, and 8-byte allocation strides, respectively. These offsets describe
+scratch objects, not wire offsets. The traced readers perform count/stride
+arithmetic and stream reads, but do not establish pose scales, transform
+conventions, or tick frequency.
+
+The only direct initializer callsite found for the arena is `0x00474ab0`. It
+passes the result of `0x00477370`, a caller-supplied size, and an initial
+cursor of zero. The `0x00477370` wrapper calls imported `_calloc`, so the
+arena is zero-initialized before the class callbacks write their dispatch
+pointers and parsed fields.
+
 The parser imposes limits of 65,536 nested objects and 128 levels of nesting.
 Geometry dimensions are stored as 16-bit counts and are bounded by their
 containing object lengths.

@@ -3,6 +3,7 @@
 #include "core/Config.hpp"
 #include "core/GameStateManager.hpp"
 #include "core/ModernClockLoop.hpp"
+#include "core/RuntimeAssetSetup.hpp"
 #include "core/VolArchive.hpp"
 #include "core/VolFileSystem.hpp"
 #include "core/VfsLegalGate.hpp"
@@ -686,6 +687,62 @@ void testVfsLegalGate(const std::filesystem::path& temporaryRoot) {
     const auto invalid = es2::VfsLegalGate::verify(fileSystem, invalidManifest);
     require(!invalid && !invalid.error.empty(),
             "Legal gate should report an invalid manifest instead of accepting it.");
+}
+
+void createRuntimeAssetInstall(const std::filesystem::path& installRoot) {
+    const auto volumes = installRoot / "VOL";
+    std::filesystem::create_directories(installRoot / "DATA");
+    writeBytes(volumes / "SHELL.VOL",
+               makeArchive({
+                   {"DBM\\", "BAY1.DBM", {std::byte{'B'}}},
+                   {"DPL\\", "BAY.DPL", {std::byte{'P'}}}
+               }, 5, es2::ShellVolumeMask));
+    writeBytes(volumes / "SIM.VOL",
+               makeArchive({
+                   {"DBA\\", "MOON.DBA", {std::byte{'M'}}},
+                   {"DPL\\", "WORLD0.DPL", {std::byte{'W'}}}
+               }, 5, es2::SimulationVolumeMask));
+}
+
+void testRuntimeAssetSetup(const std::filesystem::path& temporaryRoot) {
+    const auto explicitInstall = temporaryRoot / "explicit-runtime-install";
+    const auto savedInstall = temporaryRoot / "saved-runtime-install";
+    const auto executableDirectory = temporaryRoot / "co-located-game-install";
+    createRuntimeAssetInstall(explicitInstall);
+    createRuntimeAssetInstall(savedInstall);
+    createRuntimeAssetInstall(executableDirectory);
+
+    const auto explicitResult = es2::setupRuntimeAssets(
+        explicitInstall, savedInstall, temporaryRoot / "executable");
+    require(static_cast<bool>(explicitResult),
+            "Runtime setup should accept a valid explicitly selected installation.");
+    require(explicitResult.assetPaths->installRoot ==
+                std::filesystem::canonical(explicitInstall) &&
+                explicitResult.volumes.archiveCount() == 2 &&
+                explicitResult.candidateFailures.empty(),
+            "Explicit runtime setup returned inconsistent selected assets.");
+
+    const auto colocatedResult = es2::setupRuntimeAssets(
+        {}, savedInstall, executableDirectory);
+    require(static_cast<bool>(colocatedResult) &&
+                colocatedResult.assetPaths->installRoot ==
+                    std::filesystem::canonical(executableDirectory),
+            "The executable's installation directory should be the first automatic candidate.");
+
+    const auto savedResult = es2::setupRuntimeAssets(
+        {}, savedInstall, temporaryRoot / "missing-executable-directory");
+    require(static_cast<bool>(savedResult) &&
+                savedResult.assetPaths->installRoot == std::filesystem::canonical(savedInstall),
+            "Saved configuration should remain a fallback when the executable directory is invalid.");
+
+    const auto invalidOverride = es2::setupRuntimeAssets(
+        temporaryRoot / "missing-explicit-install",
+        savedInstall,
+        executableDirectory);
+    require(!invalidOverride && invalidOverride.candidateFailures.size() == 1 &&
+                invalidOverride.candidateFailures.front().find("--data-path") !=
+                    std::string::npos,
+            "An invalid explicit path should not silently fall back to another installation.");
 }
 
 void testDplPaletteParse(const std::filesystem::path& temporaryRoot) {
@@ -1566,6 +1623,7 @@ int main() {
         testVolumeFileSystemHonorsProgramMask(temporaryDirectory.path());
         testVolumeFileSystemContainsFile(temporaryDirectory.path());
         testVfsLegalGate(temporaryDirectory.path());
+        testRuntimeAssetSetup(temporaryDirectory.path());
         testDplPaletteParse(temporaryDirectory.path());
         testPalettedBitmapDecode();
         testDplPaletteRejectsMalformedData();

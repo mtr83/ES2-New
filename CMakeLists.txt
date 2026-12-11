@@ -18,6 +18,7 @@ add_library(es2_core
     src/core/BinaryReader.cpp
     src/core/Config.cpp
     src/core/GameStateManager.cpp
+    src/core/RuntimeAssetSetup.cpp
     src/core/VfsLegalGate.cpp
     src/core/VolArchive.cpp
     src/core/VolFileSystem.cpp
@@ -35,7 +36,12 @@ target_include_directories(es2_core PUBLIC src)
 target_compile_features(es2_core PUBLIC cxx_std_20)
 
 if(ES2_BUILD_APP)
-    add_executable(earth_siege_2 src/main.cpp)
+    add_executable(earth_siege_2
+        src/main.cpp
+        src/ui/PrototypeAssets.cpp
+        src/ui/PrototypeRuntime.cpp
+        src/ui/PrototypeViews.cpp
+    )
     target_link_libraries(earth_siege_2 PRIVATE es2_core SDL3::SDL3)
 endif()
 

@@ -93,6 +93,15 @@ members before SDL startup, and the clock drives the fixed-step simulation.
   consumer uses three adjacent signed words as a position delta and applies a
   basis calculation with a right shift of 14. That shift does not establish
   MFORMS fractional bits or world units.
+- The DBSIM class registry maps serialized tags directly to named callbacks:
+  TSShape `0x00140008` → `0x00490c5c`, ANSequence `0x001e0001` →
+  `0x004912e4`, ANAnimList `0x001e0002` → `0x00491944`, ANShape
+  `0x001e0003` → `0x00492058`, and ANCyclicSequence `0x001e0004` →
+  `0x00491894`. `0x0048e398` is TSGouraudPoly (`0x00140009`), not TSShape.
+  Their callbacks write vtables into bounded scratch-arena slices; the asset
+  input stream is separate. TSShape and ANShape share reader `0x00490d5c`,
+  while ANSequence/ANCyclicSequence share `0x004913e4`; ANAnimList uses
+  `0x00491aa4`. No pose-scale, transform, or tick conversion is established.
 - Do not convert these fields until asset-format evidence and consumer
   behavior jointly establish scale, axes, and units.
 
